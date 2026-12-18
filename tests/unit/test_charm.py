@@ -9,7 +9,7 @@ from ops import BlockedStatus, WaitingStatus
 from ops.model import ModelError
 from ops.pebble import PathError, ProtocolError
 from ops.testing import ActionFailed, Harness
-from pymongo.errors import ConfigurationError, ConnectionFailure, OperationFailure
+from pymongo.errors import AutoReconnect, ConfigurationError, ConnectionFailure, OperationFailure
 
 from single_kernel_mongo.config.literals import Scope
 from single_kernel_mongo.config.models import (
@@ -1516,6 +1516,83 @@ def test_non_leader_peer_changed_update_runtime_cluster_ip_source_allowlist_vm(
 
     mock_update.assert_called()
     mock_sync.assert_called_once()
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_replacement_leader_peer_changed_adds_unit_before_local_replset_sync(
+    harness: Harness[MongoTestCharm], mocker, mock_fs_interactions
+):
+    harness.set_leader(True)
+    harness.charm.operator.state.db_initialised = True
+    mocker.patch(
+        "single_kernel_mongo.managers.vault.VaultManager.get_degraded_state", return_value=None
+    )
+    mock_defer = mocker.patch("ops.framework.EventBase.defer")
+    mock_sync_file = mocker.patch(
+        "single_kernel_mongo.managers.config.MongoDBConfigManager.sync_cluster_ip_source_allowlist_to_file"
+    )
+    mock_update_users = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.update_users_local_auth_restrictions"
+    )
+    mock_process_added = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.process_added_units"
+    )
+    mocker.patch(
+        "single_kernel_mongo.managers.mongodb_operator.MongoDBOperator.process_unremoved_units"
+    )
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = False
+
+    rel = harness.charm.operator.state.peer_relation
+    harness.add_relation_unit(rel.id, "mongodb/1")
+    harness.update_relation_data(rel.id, "mongodb/1", {"database-address": "10.0.0.2"})
+
+    mock_defer.assert_not_called()
+    mock_sync_file.assert_called()
+    mock_update_users.assert_called()
+    mock_process_added.assert_called()
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_non_leader_perform_self_healing_syncs_network_access_restrictions(
+    harness: Harness[MongoTestCharm], mocker, mock_fs_interactions
+):
+    harness.set_leader(True)
+    harness.charm.operator.state.db_initialised = True
+    harness.set_leader(False)
+    mocker.patch("single_kernel_mongo.managers.config.VaultConfigManager.configure_and_restart")
+    mock_sync = mocker.patch.object(
+        harness.charm.operator, "sync_cluster_network_access_restrictions"
+    )
+
+    harness.charm.operator.perform_self_healing()
+
+    mock_sync.assert_called_once_with()
+
+
+@pytest.mark.skip_if_substrate(Substrate.k8s)
+def test_follower_update_status_catches_transient_pymongo_error(
+    harness: Harness[MongoTestCharm], mocker, mock_fs_interactions
+):
+    harness.set_leader(True)
+    harness.charm.operator.state.db_initialised = True
+    harness.set_leader(False)
+    mocker.patch("single_kernel_mongo.managers.config.VaultConfigManager.configure_and_restart")
+    mocker.patch(
+        "single_kernel_mongo.managers.config.MongoDBConfigManager.sync_cluster_ip_source_allowlist_to_file"
+    )
+    mock_update = mocker.patch(
+        "single_kernel_mongo.managers.mongo.MongoManager.update_cluster_ip_source_allowlist",
+        side_effect=AutoReconnect("connection reset"),
+    )
+
+    harness.charm.operator.update_status()
+
+    mock_update.assert_called_once()
 
 
 def test_reconfigure_not_already_initialised(
