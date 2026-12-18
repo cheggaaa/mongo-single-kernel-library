@@ -178,6 +178,53 @@ def test_update_cluster_ip_source_allowlist(harness: Harness[MongoTestCharm], mo
     mock_update.assert_called_once_with(["10.0.0.0/24"])
 
 
+def test_update_cluster_ip_source_allowlist_skips_auth_failure_before_replset_sync(
+    harness: Harness[MongoTestCharm], mocker
+):
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = False
+
+    harness.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(["10.0.0.0/24"])
+
+    mock_mongo.set_cluster_ip_source_allowlist.assert_called_once_with(["10.0.0.0/24"])
+    mock_mongo.is_replset_member_synced.assert_called_once_with()
+
+
+def test_update_cluster_ip_source_allowlist_reraises_auth_failure_on_synced_member(
+    harness: Harness[MongoTestCharm], mocker
+):
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Authentication failed.", code=18
+    )
+    mock_mongo.is_replset_member_synced.return_value = True
+
+    with pytest.raises(OperationFailure):
+        harness.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(["10.0.0.0/24"])
+
+    mock_mongo.is_replset_member_synced.assert_called_once_with()
+
+
+def test_update_cluster_ip_source_allowlist_reraises_non_auth_failure(
+    harness: Harness[MongoTestCharm], mocker
+):
+    mock_connection = mocker.patch("single_kernel_mongo.managers.mongo.MongoConnection")
+    mock_mongo = mock_connection.return_value.__enter__.return_value
+    mock_mongo.set_cluster_ip_source_allowlist.side_effect = OperationFailure(
+        "Unauthorized", code=13
+    )
+
+    with pytest.raises(OperationFailure):
+        harness.charm.operator.mongo_manager.update_cluster_ip_source_allowlist(["10.0.0.0/24"])
+
+    mock_mongo.is_replset_member_synced.assert_not_called()
+
+
 def test_initialise_operator_user(harness: Harness[MongoTestCharm], mocker, substrate: Substrate):
     harness.set_leader(True)
     if substrate == Substrate.lxd:
